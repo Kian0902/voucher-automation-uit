@@ -232,7 +232,7 @@ function renderListRows(state) {
       + "<td>" + esc(row.deres_ref) + "</td>"
       + '<td class="code">' + esc(row.ordrenr) + "</td>"
       + "<td>" + koststedCell + "</td>"
-      + "<td>" + esc(row.begrunnelse) + "</td>"
+      + '<td class="why">' + esc(row.begrunnelse) + "</td>"
       + "<td>" + statusCell + "</td>"
       + "</tr>"
     );

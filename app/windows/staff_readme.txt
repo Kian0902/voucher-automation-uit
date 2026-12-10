@@ -12,6 +12,12 @@
 3. Du avslutter appen ved å lukke fanen i nettleseren, eller med "Avslutt appen"
    nederst i menyen.
 
+Ny versjon av appen:
+   a. Avslutt appen (lukk fanen, eller "Avslutt appen" i menyen).
+   b. Pakk ut den nye mappen ved siden av den gamle.
+   c. Kopier config.env, data, logs og output fra den gamle mappen til den nye.
+   d. Start Fakturaassistent.exe i den nye mappen. Den gamle mappen kan slettes etterpå.
+
 Hele mappen kan flyttes dit du vil. Filene og mappene config.env, data, logs og output
 hører til appen og skal ligge sammen med Fakturaassistent.exe.
 

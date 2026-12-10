@@ -159,6 +159,9 @@ up. While you are still looking things up, leave 'resolutions' empty. When you a
   The persons are suggestions to confirm, never resolved, and 'why' names the spelling difference.
   match_type "shortcut" means a short code the finance team keeps in the reports is the start of
   the reference. A suggestion to confirm, never resolved; say so in 'why'.
+  match_type "approximate" means nothing stricter matched and every word was read loosely, cut
+  off at the end or with one letter changed; the note says how. The persons are suggestions to
+  confirm, never resolved, and 'why' says how the name was read.
   Use other invoice data (a contact email, the delivery unit) to reason about which candidate is
   likely, and say that this is reasoning, not certainty.
 - lookup_koststed: argument is the 8-digit koststed. Checks it against the authoritative catalog.
@@ -190,8 +193,8 @@ up. While you are still looking things up, leave 'resolutions' empty. When you a
   'suggestion' as candidates, set resolved to false, and say in 'why' that the caseworker must
   confirm.
 - A koststed that comes from a name in names_in_text is a suggestion, never resolved.
-- A koststed from a fuzzy name match, one letter differing, or from a shortcut match is a
-  suggestion, never resolved.
+- A koststed from a fuzzy name match, one letter differing, from an approximate match or from a
+  shortcut match is a suggestion, never resolved.
 - When nothing could be resolved, say so plainly in 'why', an honest unresolved is better than a guess.
 - Keep the private 'thinking' short. A few sentences per step is enough, never repeat yourself.
 - Write the free-text fields ('why', 'summary') in Norwegian (bokmål), short and plain, for the
@@ -280,6 +283,10 @@ Three lookups, one per kind of value. Each reads one finance report exported fro
   "fuzzy": every word matched once one of them was read with one letter changed; the note says
   which word was read as which. The persons are suggestions to confirm, never resolved, and 'why'
   names the spelling difference.
+  "approximate": nothing stricter matched, so every word was read loosely, cut off at the cell
+  border or with one letter changed; the note says how each word was read. The persons are
+  suggestions to confirm, never resolved: list the koststed, set resolved to false and say in
+  'why' how the name was read.
   "too_many": more than ten persons match and none is returned. Look up a more specific name if
   the row holds one, otherwise conclude that the name is too common to look up.
   "none": no person matches.
@@ -316,8 +323,8 @@ set tool to "none" and fill them.
 - 'resolved' is true only when 'koststeder' holds exactly one koststed that comes from an exact
   name match, a partial match of two or more words that returned one person, a found IO or a
   found koststed. Name that evidence in 'source': the tool and the value it was given. A single
-  one-word, relaxed, fuzzy or shortcut match is a suggestion: list its koststed, set resolved to
-  false and say in 'why' how the name matched. Several candidates are never resolved.
+  one-word, relaxed, fuzzy, approximate or shortcut match is a suggestion: list its koststed, set
+  resolved to false and say in 'why' how the name matched. Several candidates are never resolved.
 - 'why' is one line on how you reached the conclusion. When nothing was found, say so plainly: an
   honest unresolved is better than a guess.
 - 'summary' is one sentence of at most 20 words for the overview sheet: what was found and from

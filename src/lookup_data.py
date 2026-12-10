@@ -11,6 +11,7 @@ import csv
 import io
 import re
 import time
+from bisect import bisect_left
 from pathlib import Path
 
 from normalize import compact_key, normalize_name, normalize_words
@@ -32,6 +33,13 @@ MAX_CANDIDATES = 10
 FUZZY_MIN_WORD_LENGTH = 4
 # a catalog shortcut shorter than this is never matched as the start of a reference
 SHORTCUT_MIN_LENGTH = 3
+# the approximate search runs once per level, strictest first, and stops at the first that answers:
+# a query word is read as the start of a longer name word only from this many letters
+PREFIX_LIMITS = (5, 4, 3, 2)
+# one unknown word of this many letters can be a name written without spaces, cut into known name
+# words of GLUED_MIN_PART letters or more
+GLUED_MIN_LENGTH = 6
+GLUED_MIN_PART = 3
 
 IO_PATTERN = re.compile(r"6\d{8}")
 KOSTSTED_PATTERN = re.compile(r"\d{8}")
@@ -54,6 +62,7 @@ class LookupTables:
         self.persons = []
         self.persons_by_key = {}
         self.persons_by_word = {}
+        self.sorted_words = []
         # compact key (letters and digits only) -> positions, so "A-27" and "A27" meet
         self.persons_by_compact = {}
         # positions of the report C names, the entries a shortcut search reads
@@ -331,6 +340,7 @@ def load_tables(reports_dir: Path = REPORTS_DIR) -> LookupTables:
     load_ios(rows_b, tables)
     load_koststeder(rows_c, tables)
     load_koststed_names(tables)
+    tables.sorted_words = sorted(tables.persons_by_word)
 
     _TABLES = tables
     return tables
@@ -527,6 +537,93 @@ def _word_variants(tables: LookupTables, word: str) -> list:
     return variants
 
 
+def _words_starting_with(tables: LookupTables, prefix: str, prefix_limit: int) -> list:
+    """
+    The name words in the index that start with a query word, for a word cut off at the cell border.
+
+    Args:
+        tables (LookupTables): The loaded tables.
+        prefix (str): A normalized query word.
+        prefix_limit (int): The shortest query word read this way, one of PREFIX_LIMITS.
+
+    Returns:
+        list[str]: The longer index words, empty for a word shorter than prefix_limit.
+    """
+
+    if len(prefix) < prefix_limit:
+        return []
+    longer_words = []
+    index = bisect_left(tables.sorted_words, prefix)
+    while index < len(tables.sorted_words) and tables.sorted_words[index].startswith(prefix):
+        if tables.sorted_words[index] != prefix:
+            longer_words.append(tables.sorted_words[index])
+        index = index + 1
+    return longer_words
+
+
+def _cuts_into_words(tables: LookupTables, word: str, start: int) -> list:
+    """
+    Every way to cut a word, from a position on, into index words of GLUED_MIN_PART letters or more.
+
+    Args:
+        tables (LookupTables): The loaded tables.
+        word (str): A normalized query word.
+        start (int): Where in the word the cutting starts.
+
+    Returns:
+        list[list[str]]: The cuts, each a list of index words that spell the rest of the word.
+    """
+
+    cuts = []
+    for end in range(start + GLUED_MIN_PART, len(word) + 1):
+        part = word[start:end]
+        if part not in tables.persons_by_word:
+            continue
+        if end == len(word):
+            cuts.append([part])
+            continue
+        for rest in _cuts_into_words(tables, word, end):
+            cuts.append([part] + rest)
+    return cuts
+
+
+def _split_glued_word(tables: LookupTables, word: str) -> list:
+    """
+    Reads one unknown word as name words written without spaces, when that reading is the only one.
+
+    Measured on 6,000 real two-word names glued together: 5,978 cut one way and right, 22 cut
+    several ways, none cut wrong. Several cuts with the fewest words are left alone.
+
+    Args:
+        tables (LookupTables): The loaded tables.
+        word (str): A normalized query word.
+
+    Returns:
+        list[str]: The words in the order written, empty when the word is a known word, shorter
+            than GLUED_MIN_LENGTH, cannot be cut, or cuts several ways.
+    """
+
+    if len(word) < GLUED_MIN_LENGTH or word in tables.persons_by_word:
+        return []
+    # shortcut: a word over 40 letters is not cut, the recursion would branch too much; raise when a longer glued name shows up
+    if len(word) > 40:
+        return []
+    cuts = _cuts_into_words(tables, word, 0)
+    if len(cuts) == 0:
+        return []
+    fewest = len(cuts[0])
+    for cut in cuts:
+        if len(cut) < fewest:
+            fewest = len(cut)
+    shortest_cuts = []
+    for cut in cuts:
+        if len(cut) == fewest:
+            shortest_cuts.append(cut)
+    if len(shortest_cuts) != 1:
+        return []
+    return shortest_cuts[0]
+
+
 def _shortcut_search(tables: LookupTables, name: str, key: str) -> dict:
     """
     Search method for short codes: the same letters and digits, or a catalog shortcut that starts
@@ -663,22 +760,130 @@ def _relaxed_person_search(tables: LookupTables, name: str, key: str, tokens: li
         "note": "these names match all but one query word"}
 
 
+def _approximate_person_search(tables: LookupTables, name: str, key: str, tokens: list, prefix_limit: int) -> dict:
+    """
+    Sixth search method where every query word may be cut off or misspelled at the same time.
+
+    Each query word is read three ways: as written, as the start of a longer name word (a name
+    cut off at the cell border) and with one letter changed. A person whose name answers every
+    query word is a candidate; from three words on, all but one is enough when nobody answers all.
+    At least one word must be answered whole, as written or with one letter changed: a person
+    reached through cut-off fragments alone is no lead. The result is never treated as proof: the
+    caller presents it as a suggestion.
+
+    Args:
+        tables (LookupTables): The loaded tables.
+        name (str): The original query name.
+        key (str): The normalized key of the query.
+        tokens (list[str]): The words of the normalized key, two at least.
+        prefix_limit (int): The shortest query word read as cut off at this level.
+
+    Returns:
+        dict: match_type is "approximate", "too_many" or "none"; "corrections" maps each query
+            word that was not read as written to how it was read.
+    """
+
+    # per query word: the index words it may be, and how each was read
+    readings = []
+    for token in tokens:
+        read_as = {}
+        if token in tables.persons_by_word:
+            read_as[token] = "as written"
+        for longer_word in _words_starting_with(tables, token, prefix_limit):
+            read_as[longer_word] = "cut off"
+        for variant in _word_variants(tables, token):
+            if variant not in read_as:
+                read_as[variant] = "one letter changed"
+        readings.append(read_as)
+
+    # how many query words each person answers, and how many of them as a whole word
+    words_answered = {}
+    whole_words_answered = {}
+    for read_as in readings:
+        positions_this_word = set()
+        positions_whole = set()
+        for index_word, how in read_as.items():
+            positions_this_word = positions_this_word | tables.persons_by_word[index_word]
+            if how != "cut off":
+                positions_whole = positions_whole | tables.persons_by_word[index_word]
+        for position in positions_this_word:
+            words_answered[position] = words_answered.get(position, 0) + 1
+        for position in positions_whole:
+            whole_words_answered[position] = whole_words_answered.get(position, 0) + 1
+
+    # two fragments meet in the wrong person too easily, so one whole word is required
+    eligible = {}
+    for position, answered in words_answered.items():
+        if whole_words_answered.get(position, 0) > 0:
+            eligible[position] = answered
+
+    if len(eligible) == 0:
+        return {"query": name, "normalized_key": key, "match_type": "none", "persons": []}
+
+    best = max(eligible.values())
+    needed = len(tokens)
+    if len(tokens) >= 3:
+        needed = len(tokens) - 1
+    if best < needed:
+        return {"query": name, "normalized_key": key, "match_type": "none", "persons": []}
+
+    positions = []
+    for position in sorted(eligible):
+        if eligible[position] == best:
+            positions.append(position)
+
+    if len(positions) > MAX_CANDIDATES:
+        return {"query": name, "normalized_key": key, "match_type": "too_many", "persons": [],
+            "count": len(positions),
+            "note": f"more than {MAX_CANDIDATES} names match when every word is read loosely"}
+
+    # the readings that led to the candidates, so the caseworker sees what was assumed
+    corrections = {}
+    for word_index in range(len(tokens)):
+        used = []
+        answered = False
+        for index_word, how in readings[word_index].items():
+            hits_candidate = False
+            for position in positions:
+                if position in tables.persons_by_word[index_word]:
+                    hits_candidate = True
+                    break
+            if not hits_candidate:
+                continue
+            answered = True
+            if how != "as written":
+                used.append(f"{index_word} ({how})")
+        if not answered:
+            used.append("not in the name")
+        if len(used) > 0:
+            corrections[tokens[word_index]] = used
+
+    read_as_text = ", ".join(f"'{word}' read as {' or '.join(hows)}" for word, hows in corrections.items())
+    return {"query": name, "normalized_key": key, "match_type": "approximate",
+        "persons": _person_dicts(tables, positions),
+        "corrections": corrections,
+        "note": f"every word read loosely, cut off or one letter changed: {read_as_text}. A suggestion to confirm, not a match"}
+
+
 def lookup_person(name: str) -> dict:
     """
-    Looks up a name among the persons of report A and the koststed names of report C, with five
+    Looks up a name among the persons of report A and the koststed names of report C, with six
     search methods.
 
     Exact: the whole normalized name matches, or the same letters and digits with other spacing
     and punctuation. Shortcut: a catalog shortcut starts the reference. Partial: every query word
     appears in the name, in any order, two words at least. Fuzzy: the same with one word
     misspelled by one letter. Relaxed: all but one query word appear, three words at least.
+    Approximate, only when the five others find nothing: every word may be cut off or one letter
+    off at the same time, tried per level of PREFIX_LIMITS, strictest first. A single unknown
+    word that cuts into known name words in exactly one way is searched as those words.
 
     Args:
         name (str): The person name, reference or code as written on the invoice or the list.
 
     Returns:
-        dict: match_type is "exact", "shortcut", "partial", "fuzzy", "partial_relaxed", "none"
-            or "too_many".
+        dict: match_type is "exact", "shortcut", "partial", "fuzzy", "partial_relaxed",
+            "approximate", "none" or "too_many".
     """
 
     tables = get_tables()
@@ -697,9 +902,46 @@ def lookup_person(name: str) -> dict:
         return shortcut_result
 
     tokens = key.split(" ")
+    glued_note = None
+    if len(tokens) == 1:
+        # one unknown word can be a name written without spaces
+        split_words = _split_glued_word(tables, tokens[0])
+        if len(split_words) > 0:
+            tokens = split_words
+            key = normalize_name(" ".join(split_words))
+            glued_note = f"read as {len(split_words)} words written together: {' '.join(split_words)}"
+            exact_positions = tables.persons_by_key.get(key, [])
+            if len(exact_positions) > 0:
+                return {"query": name, "normalized_key": key, "match_type": "exact",
+                    "persons": _person_dicts(tables, exact_positions), "note": glued_note}
+
     if len(tokens) < 2:
         message_note = "no exact match, and partial search needs at least two words"
         return {"query": name, "normalized_key": key, "match_type": "none", "persons": [], "note": message_note}
+
+    result = _word_search(tables, name, key, tokens)
+    if glued_note is not None:
+        if "note" in result:
+            result["note"] = glued_note + ". " + result["note"]
+        else:
+            result["note"] = glued_note
+    return result
+
+
+def _word_search(tables: LookupTables, name: str, key: str, tokens: list) -> dict:
+    """
+    The word-based search methods in order: partial, then fuzzy, relaxed and approximate when
+    partial finds nothing.
+
+    Args:
+        tables (LookupTables): The loaded tables.
+        name (str): The original query name.
+        key (str): The normalized key of the query.
+        tokens (list[str]): The words of the normalized key, two at least.
+
+    Returns:
+        dict: The result of the first method that answers, match_type "none" when none does.
+    """
 
     partial_positions = _persons_with_all_words(tables, tokens)
 
@@ -707,7 +949,14 @@ def lookup_person(name: str) -> dict:
         fuzzy_result = _fuzzy_person_search(tables, name, key, tokens)
         if fuzzy_result["match_type"] != "none":
             return fuzzy_result
-        return _relaxed_person_search(tables, name, key, tokens)
+        relaxed_result = _relaxed_person_search(tables, name, key, tokens)
+        if relaxed_result["match_type"] != "none":
+            return relaxed_result
+        for prefix_limit in PREFIX_LIMITS:
+            approximate_result = _approximate_person_search(tables, name, key, tokens, prefix_limit)
+            if approximate_result["match_type"] != "none":
+                return approximate_result
+        return approximate_result
 
     if len(partial_positions) > MAX_CANDIDATES:
         return {"query": name, "normalized_key": key, "match_type": "too_many", "persons": [],
@@ -866,9 +1115,10 @@ if __name__ == "__main__":
 
     # made-up tables: a shortcut in the catalog meets the references the list writes it in
     made_up = LookupTables()
-    load_persons([["Etternavn, Fornavn", "10000001", "Enhet en"]], made_up)
+    load_persons([["Etternavn, Fornavn", "10000001", "Enhet en"], ["Xyz, Fornavn", "10000002", "Enhet to"]], made_up)
     load_koststeder([["26270000", "A-27"], ["26280000", "Seksjon for test"]], made_up)
     load_koststed_names(made_up)
+    made_up.sorted_words = sorted(made_up.persons_by_word)
     _TABLES = made_up
     shortcut_hit = lookup_person("A27-H")
     assert shortcut_hit["match_type"] == "shortcut", shortcut_hit
@@ -878,7 +1128,32 @@ if __name__ == "__main__":
     assert lookup_person("B27-H")["match_type"] == "none"
     assert lookup_person("A2")["match_type"] == "none"
     assert lookup_person("Fornavn Etternavn")["match_type"] == "exact"
-    assert health()["table_counts"]["persons"] == 1
+    # a name written without the space is cut into its words, in either order, when the cut is the only one
+    glued_hit = lookup_person("FornavnEtternavn")
+    assert glued_hit["match_type"] == "exact" and "written together" in glued_hit["note"], glued_hit
+    assert [hit["koststed"] for hit in glued_hit["persons"]] == ["10000001"], glued_hit
+    assert lookup_person("etternavnfornavn")["match_type"] == "exact"
+    assert [hit["koststed"] for hit in lookup_person("Fornavnxyz")["persons"]] == ["10000002"]
+    assert lookup_person("Fornavn")["match_type"] == "none" and lookup_person("Xyzab")["match_type"] == "none"
+    assert _split_glued_word(made_up, "fornavnetternavn") == ["fornavn", "etternavn"]
+    assert _split_glued_word(made_up, "etternavn") == [] and _split_glued_word(made_up, "fornavnq") == []
+    # the sixth method: a cut-off surname and a typo in the same name, a suggestion only
+    approximate_hit = lookup_person("Fornavm Etter")
+    assert approximate_hit["match_type"] == "approximate", approximate_hit
+    assert [hit["koststed"] for hit in approximate_hit["persons"]] == ["10000001"], approximate_hit
+    assert approximate_hit["corrections"] == {"fornavm": ["fornavn (one letter changed)"], "etter": ["etternavn (cut off)"]}, approximate_hit
+    three_words = lookup_person("Fornavn Etter Ekstra")
+    assert three_words["match_type"] == "approximate" and three_words["corrections"]["ekstra"] == ["not in the name"], three_words
+    assert lookup_person("Fornavn Et")["match_type"] == "approximate"
+    assert lookup_person("Fornavn E")["match_type"] == "none"
+    assert lookup_person("Xq Etter")["match_type"] == "none"
+    # fragments alone never match: both words cut off
+    assert lookup_person("Forn Etter")["match_type"] == "none"
+    assert _words_starting_with(made_up, "et", 2) == ["etternavn"] and _words_starting_with(made_up, "et", 3) == []
+    # the levels: the 5-letter fragment answers at the first level, so the 2-letter one is never tried
+    staged = lookup_person("Fornavn Etter Xy")
+    assert [hit["koststed"] for hit in staged["persons"]] == ["10000001"], staged
+    assert health()["table_counts"]["persons"] == 2
     _TABLES = tables
 
     print(f"persons:    {counts['persons']} rows ({tables.skipped_names} unusable name rows skipped)")

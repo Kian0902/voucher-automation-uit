@@ -352,6 +352,64 @@ def koststeder_in_results(resolve_messages: list) -> list:
 
 
 
+def _add_source(sources: dict, koststeder: list, koststed, label: str) -> None:
+    """
+    Records one label behind a koststed, when that koststed is among the found ones.
+
+    Args:
+        sources (dict): koststed -> list of labels, being filled.
+        koststeder (list[str]): The koststeder kept in funnet_koststed.
+        koststed: The koststed a tool result carries, any type.
+        label (str): The one-line label for it.
+    """
+
+    if koststed not in koststeder:
+        return
+    labels = sources.setdefault(koststed, [])
+    if label not in labels:
+        labels.append(label)
+
+
+def sources_in_results(resolve_messages: list, koststeder: list) -> dict:
+    """
+    What each found koststed was found through: the names, IOs or catalog entries the lookups
+    returned for it, so the caseworker can choose between candidates and confirm a suggestion.
+
+    Args:
+        resolve_messages (list): The resolver history: [Tool call] AIMessages and ToolMessages.
+        koststeder (list[str]): The koststeder kept in funnet_koststed.
+
+    Returns:
+        dict: koststed -> list of labels in order of first appearance. A person hit gives
+            "Etternavn, Fornavn (enhetsnavn)", a catalog name hit gives the name alone, an IO hit
+            gives "IO 6... (enhetsnavn)" and a confirmed koststed gives its catalog description.
+    """
+
+    sources = {}
+    for message in resolve_messages:
+        if not isinstance(message, ToolMessage):
+            continue
+        # a failed tool call is stored as plain text, not JSON
+        try:
+            result = json.loads(message.content)
+        except json.JSONDecodeError:
+            continue
+        if message.tool_call_id == "lookup_person":
+            for person in result.get("persons", []):
+                label = person["name"]
+                if person.get("kind") != "koststed" and person.get("koststed_name"):
+                    label = label + " (" + person["koststed_name"] + ")"
+                _add_source(sources, koststeder, person.get("koststed"), label)
+        elif message.tool_call_id == "lookup_io" and result.get("status") == "found":
+            label = "IO " + result["query"]
+            if result.get("koststed_name"):
+                label = label + " (" + result["koststed_name"] + ")"
+            _add_source(sources, koststeder, result.get("koststed"), label)
+        elif message.tool_call_id == "lookup_koststed" and result.get("status") == "found":
+            _add_source(sources, koststeder, result.get("query"), result["description"])
+    return sources
+
+
 def find_values(state: RowState) -> RowState:
     """
     Ask the LLM for every value in the row that a tool can look up, structured.
@@ -573,6 +631,12 @@ def collect_koststeder(state: RowState) -> RowState:
 
     if len(dropped) > 0:
         begrunnelse = begrunnelse + f" Forkastet, ingen oppslag ga dem: {', '.join(dropped)}."
+
+    # one line per koststed with what it was found through, so the caseworker can choose
+    sources = sources_in_results(state["resolve_messages"], found)
+    for koststed in found:
+        if koststed in sources:
+            begrunnelse = begrunnelse + "\n" + koststed + ": " + "; ".join(sources[koststed])
 
     # løst: one koststed directly supported; må bekreftes: one to confirm; flere funnet; uløst
     if len(found) == 0:

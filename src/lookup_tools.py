@@ -48,7 +48,8 @@ def lookup_person(name: str) -> dict:
         name (str): The name as written on the invoice or the list.
 
     Returns:
-        dict: match_type "exact", "partial", "partial_relaxed", "too_many" or "none".
+        dict: match_type "exact", "shortcut", "partial", "fuzzy", "partial_relaxed", "approximate",
+            "too_many" or "none".
     """
 
     return lookup_data.lookup_person(name)

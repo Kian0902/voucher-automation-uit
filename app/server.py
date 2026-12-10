@@ -329,6 +329,7 @@ LOOKUP_OUTCOMES = {
     "partial_relaxed": "delvis treff, ett ord matchet ikke",
     "fuzzy": "nær treff, én bokstav avviker",
     "shortcut": "forkortelse i starten av referansen",
+    "approximate": "omtrentlig treff, ord avkortet eller én bokstav avviker",
     "none": "ingen treff",
     "too_many": "for mange treff",
 }

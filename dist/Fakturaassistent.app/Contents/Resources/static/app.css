@@ -651,6 +651,8 @@ section.unchosen { opacity: 0.55; }
 .result-row:hover td { background: var(--surface-2); }
 .result-row.open td { border-bottom-color: transparent; }
 .row-detail td { background: var(--surface-2); color: var(--text); font-size: 13px; padding-top: 2px; }
+/* the begrunnelse ends with one line per koststed, so its line breaks must show */
+.row-detail td, td.why { white-space: pre-line; }
 /* the agent's columns start here: what the screenshot said on the left, what was found on the right */
 .split { border-left: 2px solid var(--line-strong); }
 th.split { color: var(--ink); }

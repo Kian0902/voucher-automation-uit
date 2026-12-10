@@ -28,4 +28,6 @@ The Windows program is built by GitHub, not on the developer Mac: every push to 
 5. Closing the last browser tab on the app ends the program a few seconds later, "Avslutt appen" ends it at once. Starting the .exe while it already runs just opens the browser on the running one.
 6. If the program does not start, `Fakturaassistent.log` next to the .exe says why.
 
+Updating: the folder on the PC holds four things the ZIP does not: `config.env`, `data` with the reports and the rows the staff added, `logs` and `output` with the dashboard history. Close the app, unzip the new ZIP next to the old folder, copy those four from the old folder into the new one, start the new exe, then delete the old folder. The setup page does not appear when config and reports are in place. The same steps stand in the README in Norwegian.
+
 What differs from the Mac app: the launcher (`app/launcher_windows.py`, browser instead of a native window) and the build recipe (`app/Fakturaassistent-windows.spec`). Everything else is the same code. `scripts/check_build.py dist/Fakturaassistent` is the check the workflow runs on the built program.

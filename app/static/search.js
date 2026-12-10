@@ -83,6 +83,9 @@ function renderSearch(data) {
     } else if (result.match_type === "fuzzy") {
       parts.push('<div class="search-sub">Nær treff, én bokstav avviker. Sjekk stavemåten:</div>');
       parts.push(renderPersons(result.persons));
+    } else if (result.match_type === "approximate") {
+      parts.push('<div class="search-sub">Omtrentlig treff, ord avkortet eller én bokstav avviker. Bekreft:</div>');
+      parts.push(renderPersons(result.persons));
     } else if (result.match_type === "too_many") {
       parts.push('<div class="search-sub">For mange treff (' + result.count + "), skriv mer av navnet</div>");
     } else {
